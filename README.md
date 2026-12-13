@@ -111,3 +111,37 @@ aviator-kenya/
 ├── package.json
 └── README.md
 ```
+
+
+## Deposit interface update
+
+The wallet now includes an M-Pesa deposit form and status polling against the existing OptimaPay routes.
+The server-side `ENABLE_REAL_DEPOSITS` flag defaults to `false`. Set it to `true` in Render only after
+OptimaPay has activated the merchant credentials, live STK push and callback URL have been tested,
+and the operator has confirmed all applicable legal/regulatory permissions. Set
+`OPTIMAPAY_API_KEY`, `OPTIMAPAY_API_SECRET`, and `OPTIMAPAY_WEBHOOK_TOKEN` in Render.
+Configure the callback as:
+`https://YOUR-RENDER-DOMAIN/api/payments/webhook/optimapay/YOUR_WEBHOOK_TOKEN`
+
+Important: this update enables deposit initiation and wallet crediting only. The game remains
+DEMO-only; real deposits are not connected to stakes, winnings or withdrawals. Do not describe
+deposited funds as playable or withdrawable until a separately reviewed and approved real-money
+game and complete payout/reconciliation controls are implemented.
+
+
+## OptimaPay payment account ID
+
+Set `OPTIMAPAY_PAYMENT_ACCOUNT_ID` in Render to the numeric Payment Account ID shown in the
+OptimaPay dashboard. This integration uses the documented `POST /api/v2/stkpush.php` endpoint
+and sends `payment_account_id`, `phone`, `amount`, `reference`, and `description` in the JSON body.
+The API key and secret remain request headers. Wallet credit is only performed after the
+transaction status endpoint verifies the completed payment and matching amount/phone.
+
+
+## Deposit status label
+
+The homepage now reads `/api/payments/config` and displays the actual Render
+`ENABLE_REAL_DEPOSITS` setting. If it says deposits are not enabled, set that
+environment variable to `true` in Render and redeploy. This only enables M-Pesa
+deposit initiation into the account wallet after provider confirmation; gameplay
+continues to be demo-only and must not be represented as real-money wagering.
