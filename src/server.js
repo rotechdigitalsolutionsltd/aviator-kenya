@@ -26,9 +26,15 @@ app.use('/api/admin', adminRoutes);
 app.use('/api/payments', rateLimit({ windowMs: 15 * 60 * 1000, limit: 30 }), paymentRoutes);
 app.use(express.static('public'));
 app.get('/api/health', (req, res) => res.json({ ok: true, gameMode: 'DEMO_ONLY', payments: 'OPTIMAPAY_CONFIGURABLE', database: mongoose.connection.readyState === 1 ? 'connected' : 'disconnected' }));
+const recentRounds = [];
 app.get('/api/history', async (req, res) => {
-  const rows = await GameRound.find({ status: 'crashed' }).sort({ createdAt: -1 }).limit(15).select('roundId crashPoint serverSeedHash serverSeed createdAt');
-  res.json(rows.map(r => ({ roundId: r.roundId, multiplier: r.crashPoint, serverSeedHash: r.serverSeedHash, serverSeed: r.serverSeed, createdAt: r.createdAt })));
+  try {
+    if (mongoose.connection.readyState === 1) {
+      const rows = await GameRound.find({ status: 'crashed' }).sort({ createdAt: -1 }).limit(15).select('roundId crashPoint serverSeedHash serverSeed createdAt');
+      return res.json(rows.map(r => ({ roundId: r.roundId, multiplier: r.crashPoint, serverSeedHash: r.serverSeedHash, serverSeed: r.serverSeed, createdAt: r.createdAt })));
+    }
+  } catch (err) { console.error('History database read failed:', err.message); }
+  res.json(recentRounds.slice(0, 15));
 });
 
 let current = null;
@@ -55,14 +61,21 @@ async function newRound() {
   const crashPoint = generateCrash(serverSeed);
   current = { roundId, serverSeed, serverSeedHash: hash(serverSeed), crashPoint, betCloseAt: Date.now() + bettingMs, startedAt: null };
   phase = 'betting'; multiplier = 1;
-  await GameRound.create({ ...current, status: 'betting' });
+  // Public demo rounds must continue even if MongoDB is temporarily unavailable.
+  if (mongoose.connection.readyState === 1) {
+    try { await GameRound.create({ ...current, status: 'betting' }); }
+    catch (err) { console.error('Could not persist new round:', err.message); }
+  }
   io.emit('round:update', snapshot());
   roundTimer = setTimeout(startFlight, bettingMs);
 }
 async function startFlight() {
   if (!current) return;
   phase = 'running'; current.startedAt = Date.now();
-  await GameRound.updateOne({ roundId: current.roundId }, { status: 'running', startedAt: new Date() });
+  if (mongoose.connection.readyState === 1) {
+    try { await GameRound.updateOne({ roundId: current.roundId }, { status: 'running', startedAt: new Date() }); }
+    catch (err) { console.error('Could not update running round:', err.message); }
+  }
   io.emit('round:update', snapshot());
   tickTimer = setInterval(async () => {
     const elapsed = (Date.now() - current.startedAt) / 1000;
@@ -74,8 +87,11 @@ async function startFlight() {
   }, 100);
 }
 async function autoCashoutBets() {
-  const due = await Bet.find({ roundId: current.roundId, status: 'active', autoCashout: { $ne: null, $lte: multiplier } });
-  for (const bet of due) await settleBet(bet, bet.autoCashout);
+  if (mongoose.connection.readyState !== 1) return;
+  try {
+    const due = await Bet.find({ roundId: current.roundId, status: 'active', autoCashout: { $ne: null, $lte: multiplier } });
+    for (const bet of due) await settleBet(bet, bet.autoCashout);
+  } catch (err) { console.error('Auto cash-out processing failed:', err.message); }
 }
 async function settleBet(bet, at) {
   const session = await mongoose.startSession();
@@ -96,22 +112,36 @@ async function settleBet(bet, at) {
 async function crashRound() {
   if (phase !== 'running') return;
   clearInterval(tickTimer); phase = 'crashed'; multiplier = current.crashPoint;
-  await Bet.updateMany({ roundId: current.roundId, status: 'active' }, { status: 'lost', settledAt: new Date() });
-  await GameRound.updateOne({ roundId: current.roundId }, { status: 'crashed', crashedAt: new Date() });
+  if (mongoose.connection.readyState === 1) {
+    try { await Bet.updateMany({ roundId: current.roundId, status: 'active' }, { status: 'lost', settledAt: new Date() }); }
+    catch (err) { console.error('Could not settle demo bets at crash:', err.message); }
+    try { await GameRound.updateOne({ roundId: current.roundId }, { status: 'crashed', crashedAt: new Date() }); }
+    catch (err) { console.error('Could not persist crashed round:', err.message); }
+  }
+  recentRounds.unshift({ roundId: current.roundId, multiplier: current.crashPoint, serverSeedHash: current.serverSeedHash, serverSeed: current.serverSeed, createdAt: new Date() });
+  if (recentRounds.length > 30) recentRounds.length = 30;
   io.emit('round:crash', { ...snapshot(), multiplier: current.crashPoint, serverSeed: current.serverSeed, serverSeedHash: current.serverSeedHash });
   io.emit('round:update', snapshot());
   roundTimer = setTimeout(newRound, gapMs);
 }
-function socketUser(socket, next) {
-  try { const token = socket.handshake.auth?.token; if (!token) return next(new Error('Sign in to place demo bets.')); const p = jwt.verify(token, process.env.JWT_SECRET); socket.userId = p.sub; next(); }
-  catch { next(new Error('Session expired. Please sign in again.')); }
-}
-io.use(socketUser);
+// Public spectator connections do not require an account. Authentication is only
+// used to enable account-specific betting and wallet events.
 io.on('connection', socket => {
-  socket.join(String(socket.userId));
+  const token = socket.handshake.auth?.token;
+  if (token) {
+    try {
+      const payload = jwt.verify(token, process.env.JWT_SECRET);
+      socket.userId = payload.sub;
+      socket.join(String(socket.userId));
+    } catch {
+      // Keep the socket connected as a spectator if the saved token has expired.
+      socket.userId = null;
+    }
+  }
   socket.emit('round:update', snapshot());
   socket.on('bet:place', async (data, cb = () => {}) => {
     try {
+      if (!socket.userId) throw new Error('Create an account or sign in to place demo bets.');
       if (phase !== 'betting') throw new Error('Bets are closed for this round.');
       const slot = Number(data?.slot), stake = Number(data?.stake), auto = data?.autoCashout == null || data.autoCashout === '' ? null : Number(data.autoCashout);
       if (![1, 2].includes(slot) || !Number.isInteger(stake) || stake < 10 || stake > 5000) throw new Error('Stake must be KES 10–5,000 demo credits.');
@@ -133,6 +163,7 @@ io.on('connection', socket => {
   });
   socket.on('bet:cashout', async (data, cb = () => {}) => {
     try {
+      if (!socket.userId) throw new Error('Create an account or sign in to cash out demo bets.');
       if (phase !== 'running') throw new Error('Cash-out is only available during flight.');
       const slot = Number(data?.slot);
       const bet = await Bet.findOne({ roundId: current.roundId, userId: socket.userId, slot, status: 'active' });
@@ -153,11 +184,23 @@ async function bootstrapAdmin() {
   if (!(await User.exists({ email }))) await User.create({ name: 'Platform Admin', email, passwordHash: await bcrypt.hash(process.env.ADMIN_PASSWORD, 12), role: 'admin', demoBalance: 0 });
 }
 async function start() {
-  if (!process.env.MONGODB_URI || !process.env.JWT_SECRET) throw new Error('MONGODB_URI and JWT_SECRET are required. Copy .env.example to .env and configure them.');
-  await mongoose.connect(process.env.MONGODB_URI);
-  await bootstrapAdmin();
+  if (!process.env.JWT_SECRET) throw new Error('JWT_SECRET is required. Set it in the Render environment.');
   const port = Number(process.env.PORT || 3000);
   server.listen(port, () => console.log(`Aviator Kenya demo platform listening on ${port}`));
-  newRound().catch(console.error);
+
+  // Start the spectator demo engine immediately. MongoDB is used for accounts,
+  // wallet records and persistent history, not to gate public round progression.
+  newRound().catch(err => console.error('Initial demo round failed:', err));
+
+  if (process.env.MONGODB_URI) {
+    mongoose.connect(process.env.MONGODB_URI)
+      .then(async () => {
+        console.log('MongoDB connected');
+        await bootstrapAdmin();
+      })
+      .catch(err => console.error('MongoDB connection failed; public demo rounds will continue, account/payment features require the database:', err.message));
+  } else {
+    console.warn('MONGODB_URI is not set; public demo rounds will run, but accounts and payment features are unavailable.');
+  }
 }
 start().catch(err => { console.error(err); process.exit(1); });
