@@ -16,6 +16,8 @@ const paymentRoutes = require('./routes/payments');
 const jwt = require('jsonwebtoken');
 
 const app = express();
+// Render runs behind a reverse proxy; trust the nearest proxy for client IP handling.
+app.set('trust proxy', 1);
 const server = http.createServer(app);
 const io = new Server(server, { cors: { origin: process.env.CLIENT_ORIGIN || 'http://localhost:3000' } });
 app.use(helmet({ contentSecurityPolicy: false }));
