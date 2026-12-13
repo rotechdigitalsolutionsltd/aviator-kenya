@@ -24,6 +24,7 @@ app.use(express.json({ limit: '20kb' }));
 app.use('/api/auth', rateLimit({ windowMs: 15 * 60 * 1000, limit: 40 }), authRoutes);
 app.use('/api/admin', adminRoutes);
 app.use('/api/payments', rateLimit({ windowMs: 15 * 60 * 1000, limit: 30 }), paymentRoutes);
+app.get('/api/payments/config', (req, res) => res.json({ depositsEnabled: String(process.env.ENABLE_REAL_DEPOSITS || 'false').toLowerCase() === 'true', paymentProvider: 'OptimaPay', currency: 'KES', gameplayMode: 'DEMO_ONLY' }));
 app.use(express.static('public'));
 app.get('/api/health', (req, res) => res.json({ ok: true, gameMode: 'DEMO_ONLY', payments: 'OPTIMAPAY_CONFIGURABLE', database: mongoose.connection.readyState === 1 ? 'connected' : 'disconnected' }));
 const recentRounds = [];
