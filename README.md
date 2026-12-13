@@ -145,3 +145,13 @@ The homepage now reads `/api/payments/config` and displays the actual Render
 environment variable to `true` in Render and redeploy. This only enables M-Pesa
 deposit initiation into the account wallet after provider confirmation; gameplay
 continues to be demo-only and must not be represented as real-money wagering.
+
+
+## OptimaPay account ID validation hotfix
+
+The payment account ID validator now correctly accepts numeric IDs. Earlier builds
+used an incorrectly escaped digit regex that could reject valid numeric IDs before
+sending the STK request. Failed initiation attempts are logged in Render with the
+internal payment reference and provider/network error message (never API credentials).
+If an attempt is marked `reconciliation_required`, check OptimaPay transactions and
+Render logs before attempting another charge.
