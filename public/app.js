@@ -49,7 +49,11 @@ async function pollDeposit(reference){
         statusEl.textContent='Payment needs provider reconciliation. Do not repeat the payment; contact support with reference '+reference+'.';
         return;
       }
-    }catch(e){ statusEl.textContent='Still checking payment status. Reference: '+reference; }
+    }catch(e){
+      console.error('[Deposit status check failed]', { reference, message: e.message });
+      statusEl.textContent='Status check error: '+e.message+' · Reference: '+reference;
+      return;
+    }
   }
   statusEl.textContent='Payment is still pending. Do not submit another deposit. Reference: '+reference;
 }
