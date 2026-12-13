@@ -19,6 +19,49 @@ async function cashout(slot){state.socket.emit('bet:cashout',{slot},d=>{if(!d.ok
 for(let i=1;i<=2;i++)$('betBtn'+i).addEventListener('click',()=>{if(state.bets[i]?.status==='active'&&state.phase==='running')cashout(i);else placeBet(i);});
 document.querySelectorAll('[data-step]').forEach(b=>b.addEventListener('click',()=>{const el=$(b.dataset.input);el.value=Math.max(10,Math.min(5000,Number(el.value||0)+Number(b.dataset.step)));}));
 document.querySelectorAll('[data-amount]').forEach(b=>b.addEventListener('click',()=>$(b.dataset.input).value=b.dataset.amount));
+
+async function pollDeposit(reference){
+  const statusEl=$('depositStatus');
+  for(let attempt=0;attempt<18;attempt++){
+    await new Promise(resolve=>setTimeout(resolve,5000));
+    try{
+      const result=await api('/payments/deposit/'+encodeURIComponent(reference)+'/status');
+      statusEl.textContent='Payment '+result.status+'. '+(result.message||'');
+      if(result.status==='completed'){
+        statusEl.textContent='Deposit confirmed. Your wallet has been updated.';
+        await loadWallet();
+        return;
+      }
+      if(result.status==='failed'){
+        statusEl.textContent='Payment was not completed. You can try again if no money was deducted.';
+        return;
+      }
+      if(result.status==='reconciliation_required'){
+        statusEl.textContent='Payment needs provider reconciliation. Do not repeat the payment; contact support with reference '+reference+'.';
+        return;
+      }
+    }catch(e){ statusEl.textContent='Still checking payment status. Reference: '+reference; }
+  }
+  statusEl.textContent='Payment is still pending. Do not submit another deposit. Reference: '+reference;
+}
+$('depositForm').addEventListener('submit',async e=>{
+  e.preventDefault();
+  const statusEl=$('depositStatus');
+  if(!state.token){statusEl.textContent='Please sign in before making a deposit.';return;}
+  const phone=$('depositPhone').value.trim();
+  const amount=Number($('depositAmount').value);
+  if(!Number.isFinite(amount)||amount<1||amount>100000){statusEl.textContent='Enter a valid deposit amount between KES 1 and KES 100,000.';return;}
+  $('depositSubmit').disabled=true;
+  statusEl.textContent='Requesting M-Pesa STK push…';
+  try{
+    const result=await api('/payments/deposit',{method:'POST',body:JSON.stringify({phone,amount})});
+    statusEl.textContent=(result.message||'STK request sent.')+' Reference: '+result.reference;
+    if(result.status==='completed'){await loadWallet();statusEl.textContent='Deposit confirmed. Your wallet has been updated.';}
+    else if(result.reference){pollDeposit(result.reference);}
+  }catch(err){statusEl.textContent=err.message;}
+  finally{$('depositSubmit').disabled=false;}
+});
+
 $('walletBtn').addEventListener('click',openWallet);$('closeWallet').addEventListener('click',()=>$('walletModal').hidden=true);$('refreshWallet').addEventListener('click',loadWallet);$('walletModal').addEventListener('click',e=>{if(e.target===$('walletModal'))$('walletModal').hidden=true;});$('accountBtn').addEventListener('click',()=>{if(state.user){if(confirm('Sign out of your account?')){state.socket?.disconnect();localStorage.removeItem('ak_token');state.token=null;state.user=null;state.bets={};updateAccount();location.reload();}}else showAuth('login');});$('createAccount').addEventListener('click',()=>showAuth('register'));$('closeModal').addEventListener('click',()=>$('authModal').hidden=true);$('authModal').addEventListener('click',e=>{if(e.target===$('authModal'))$('authModal').hidden=true;});document.querySelectorAll('.auth-tabs button').forEach(b=>b.addEventListener('click',()=>showAuth(b.dataset.mode)));
 $('authForm').addEventListener('submit',async e=>{e.preventDefault();$('authError').textContent='';$('authSubmit').disabled=true;try{const mode=state.authMode;const payload={email:$('authEmail').value,password:$('authPassword').value};if(mode==='register')payload.name=$('authName').value;const d=await api('/auth/'+mode,{method:'POST',body:JSON.stringify(payload)});state.token=d.token;state.user=d.user;localStorage.setItem('ak_token',d.token);$('authModal').hidden=true;updateAccount();connectSocket();loadHistory();loadWallet();}catch(err){$('authError').textContent=err.message;}finally{$('authSubmit').disabled=false;}});
 $('soundBtn').addEventListener('click',()=>{state.sound=!state.sound;$('soundBtn').textContent=state.sound?'♫':'♪';$('soundBtn').title=state.sound?'Sound enabled (visual demo)':'Sound off';});$('year').textContent=new Date().getFullYear();
