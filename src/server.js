@@ -16,7 +16,7 @@ const paymentRoutes = require('./routes/payments');
 const jwt = require('jsonwebtoken');
 
 const app = express();
-// Render runs behind a reverse proxy; trust the nearest proxy for client IP handling.
+// Render terminates TLS at its reverse proxy; trust the nearest proxy for client IP/rate-limit handling.
 app.set('trust proxy', 1);
 const server = http.createServer(app);
 const io = new Server(server, { cors: { origin: process.env.CLIENT_ORIGIN || 'http://localhost:3000' } });
@@ -25,7 +25,26 @@ app.use(cors({ origin: process.env.CLIENT_ORIGIN || 'http://localhost:3000' }));
 app.use(express.json({ limit: '20kb' }));
 app.use('/api/auth', rateLimit({ windowMs: 15 * 60 * 1000, limit: 40 }), authRoutes);
 app.use('/api/admin', adminRoutes);
-app.use('/api/payments', rateLimit({ windowMs: 15 * 60 * 1000, limit: 30 }), paymentRoutes);
+// Log payment API request lifecycle without logging phone numbers, tokens, or credentials.
+app.use('/api/payments', (req, res, next) => {
+  const startedAt = Date.now();
+  const routePath = req.path.replace(/\/[^/]+\/status$/, '/:reference/status');
+  console.info('[PAYMENTS IN]', JSON.stringify({
+    method: req.method,
+    path: routePath,
+    authenticatedHeaderPresent: Boolean(req.headers.authorization),
+    ip: req.ip
+  }));
+  res.on('finish', () => {
+    console.info('[PAYMENTS OUT]', JSON.stringify({
+      method: req.method,
+      path: routePath,
+      statusCode: res.statusCode,
+      durationMs: Date.now() - startedAt
+    }));
+  });
+  next();
+}, rateLimit({ windowMs: 15 * 60 * 1000, limit: 30 }), paymentRoutes);
 app.get('/api/payments/config', (req, res) => res.json({ depositsEnabled: String(process.env.ENABLE_REAL_DEPOSITS || 'false').toLowerCase() === 'true', paymentProvider: 'OptimaPay', currency: 'KES', gameplayMode: 'DEMO_ONLY' }));
 app.use(express.static('public'));
 app.get('/api/health', (req, res) => res.json({ ok: true, gameMode: 'DEMO_ONLY', payments: 'OPTIMAPAY_CONFIGURABLE', database: mongoose.connection.readyState === 1 ? 'connected' : 'disconnected' }));
