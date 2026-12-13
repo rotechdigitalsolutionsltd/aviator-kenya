@@ -155,3 +155,20 @@ sending the STK request. Failed initiation attempts are logged in Render with th
 internal payment reference and provider/network error message (never API credentials).
 If an attempt is marked `reconciliation_required`, check OptimaPay transactions and
 Render logs before attempting another charge.
+
+
+## Deposit status diagnostics update
+
+This build logs payment API request/response lifecycle in Render using:
+- `[PAYMENTS IN]` / `[PAYMENTS OUT]` for requests reaching the Express payment router,
+- `[OPTIMAPAY REQUEST]` / `[OPTIMAPAY RESPONSE]` / `[OPTIMAPAY ERROR]` for outbound provider calls,
+- `[DEPOSIT STATUS]` / `[DEPOSIT STATUS ERROR]` for status polling and failures,
+- `[DEPOSIT INITIATION ERROR]` for STK initiation failures.
+
+Phone numbers, API keys, API secrets and authorization tokens are not written to logs.
+The status endpoint now returns actionable errors instead of silently returning a generic pending response.
+If a transaction has no checkout_request_id, it is marked for manual OptimaPay reconciliation;
+the application does not guess payment success or credit a wallet without verified provider data.
+
+Only test with an OptimaPay-approved test/live merchant account and do not accept customer deposits
+until the payment flow, reconciliation controls and applicable gaming/payment approvals are complete.
